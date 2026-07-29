@@ -1,6 +1,7 @@
 import os
 import queue
 import threading
+import pythoncom
 import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 from automove_mount import StopRequested, run_move
@@ -101,14 +102,11 @@ class AutoMoveGui(tk.Tk):
         messagebox.showerror("AutoMove", message)
 
     def _worker(self, target, stop_event, dry_run):
+        pythoncom.CoInitialize()
         try:
-            run_move(
-                target,
-                CONFIG_PATH,
-                dry_run=dry_run,
-                stop_event=stop_event,
-                log=self._log,
-            )
+            run_move(target, CONFIG_PATH, dry_run=dry_run,
+                     stop_event=stop_event, log=self._log
+                     )
         except StopRequested:
             self._log("STOP requested")
             self.after(0, self.status_var.set, "Stopped")
@@ -121,6 +119,7 @@ class AutoMoveGui(tk.Tk):
             self.after(0, self.status_var.set, "Done")
         finally:
             self.after(0, self._set_running, False)
+            pythoncom.CoUninitialize()
 
     def _stop(self):
         if self.stop_event is not None:

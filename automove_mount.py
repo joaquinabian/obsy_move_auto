@@ -98,26 +98,25 @@ def _move_pulse(telescope, axis, rate, pulse_s, stop_event):
 
 def _fine_rate_and_pulse(direction, cfg):
     section = cfg["fine_pulses"]
-    return (
-        section.getfloat(f"{direction}_rate"),
-        section.getfloat(f"{direction}_pulse"),
-    )
+    return (section.getfloat(f"{direction}_rate"),
+            section.getfloat(f"{direction}_pulse")
+            )
 
 
 def _rate_and_pulse(error_2_target, direction, cfg):
     control = cfg["control"]
-    if error_2_target > control.getfloat("fast_threshold"):
-        return (
-            control.getfloat("fast_rate"),
-            control.getfloat("fast_pulse"),
-        )
+    if abs(error_2_target) > control.getfloat("fast_threshold"):
+        return (control.getfloat("fast_rate"),
+                control.getfloat("fast_pulse")
+                )
     return _fine_rate_and_pulse(direction, cfg)
 
 
 def _resolve_positions_path(cfg, positions_path):
     if positions_path is None:
         positions_path = cfg["files"]["positions_file"]
-    if not os.path.isabs(positions_path) and not positions_path.startswith("\\\\"):
+    if (not os.path.isabs(positions_path)
+            and not positions_path.startswith("\\\\")):
         positions_path = os.path.join(_base_dir(), positions_path)
     return positions_path
 
@@ -152,11 +151,9 @@ def _wait_first_sensor(sensor, required_samples, stop_event, timeout_s=15.0):
         snapshot = sensor.get_snapshot()
         if snapshot["comm_ok"]:
             sensors = snapshot["sensors"]
-            if all(
-                sensors[name] is not None
-                and sensors[name]["sample_count"] >= required_samples
-                for name in ("tbbox", "rabox")
-            ):
+            if all(sensors[name] is not None
+                   and sensors[name]["sample_count"] >= required_samples
+                   for name in ("tbbox", "rabox")):
                 return
         time.sleep(0.10)
 
@@ -165,10 +162,8 @@ def _wait_first_sensor(sensor, required_samples, stop_event, timeout_s=15.0):
 
 def _wait_new_filtered_reading(sensor, samples, stop_event, timeout_s=15.0):
     initial = _valid_sensor_snapshot(sensor)["sensors"]
-    initial_seq = {
-        name: initial[name]["seq"]
-        for name in ("tbbox", "rabox")
-    }
+    initial_seq = {name: initial[name]["seq"]
+                   for name in ("tbbox", "rabox")}
 
     end_time = time.monotonic() + timeout_s
     while time.monotonic() < end_time:
@@ -177,10 +172,8 @@ def _wait_new_filtered_reading(sensor, samples, stop_event, timeout_s=15.0):
 
         snapshot = _valid_sensor_snapshot(sensor)
         sensors = snapshot["sensors"]
-        if all(
-            sensors[name]["seq"] - initial_seq[name] >= samples
-            for name in ("tbbox", "rabox")
-        ):
+        if all(sensors[name]["seq"] - initial_seq[name] >= samples
+               for name in ("tbbox", "rabox")):
             return
         time.sleep(0.10)
 
@@ -189,11 +182,10 @@ def _wait_new_filtered_reading(sensor, samples, stop_event, timeout_s=15.0):
 
 def _centering_parameters(cfg, target_name):
     section = cfg["centering"]
-    return (
-        section.getfloat("threshold"),
-        section.getfloat(f"{target_name}_deadband"),
-        section.getfloat(f"{target_name}_pulse"),
-    )
+    return (section.getfloat("threshold"),
+            section.getfloat(f"{target_name}_deadband"),
+            section.getfloat(f"{target_name}_pulse")
+            )
 
 
 def run_move(target_name, config_path, positions_path=None, dry_run=False,
@@ -210,17 +202,18 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
     filter_samples = nav_cfg["filter_samples"]
     control_cfg = cfg["control"]
     direction_map = _direction_mapping(cfg)
-    centering_threshold, centering_deadband, centering_pulse = (
-        _centering_parameters(cfg, target_name)
-    )
+    centering_parameters = _centering_parameters(cfg, target_name)
+    centering_threshold = centering_parameters[0]
+    centering_deadband = centering_parameters[1]
+    centering_pulse = centering_parameters[2]
 
-    sensor = DualInclinometerHTTP(
-        url=nav_cfg["url"],
-        poll_interval=nav_cfg["poll_interval"],
-        http_timeout=nav_cfg["http_timeout"],
-        stale_after=cfg["sensor"].getfloat("stale_after"),
-        filter_samples=filter_samples,
-    )
+    stale_after = cfg["sensor"].getfloat("stale_after")
+    sensor = DualInclinometerHTTP(url=nav_cfg["url"],
+                                   poll_interval=nav_cfg["poll_interval"],
+                                   http_timeout=nav_cfg["http_timeout"],
+                                   stale_after=stale_after,
+                                   filter_samples=filter_samples
+                                   )
 
     telescope = None
     stable_since = None
@@ -229,13 +222,12 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
 
     log(f"Move to {target_name.upper()}")
     log(f"positions: {positions_path}")
-    log(
-        f"target tolerance={target.tolerance:.3f} deg "
+    log(f"target tolerance={target.tolerance:.3f} deg "
         f"centering threshold={centering_threshold:.3f} deg "
         f"centering deadband={centering_deadband:.3f} deg "
         f"centering pulse={centering_pulse:.3f}s "
         f"filter_samples={filter_samples}"
-    )
+        )
 
     try:
         sensor.start()
@@ -260,24 +252,26 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
             tbbox = sensors["tbbox"]["unit_mean"]
             rabox = sensors["rabox"]["unit_mean"]
 
-            state = compute_nav_state(tbbox, rabox, target,
-                                      active_axis=active_axis,
-                                      centering_zone=centering_deadband,
-                                      )
+            state = compute_nav_state(tbbox, rabox, target)
 
-            if active_axis == "RA" and state.rabox_error <= centering_deadband:
+            if (active_axis == "RA"
+                    and abs(state.rabox_error) <= centering_deadband):
                 active_axis = "DEC"
-                state = compute_nav_state(tbbox, rabox, target,
-                                          active_axis=active_axis,
-                                          centering_zone=centering_deadband,
-                                          )
-            elif active_axis == "DEC" and state.tbbox_error <= centering_deadband:
-                if state.rabox_error > centering_deadband:
+            elif (active_axis == "DEC"
+                  and abs(state.tbbox_error) <= centering_deadband):
+                if abs(state.rabox_error) > centering_deadband:
                     active_axis = "RA"
-                    state = compute_nav_state(tbbox, rabox, target,
-                                              active_axis=active_axis,
-                                              centering_zone=centering_deadband,
-                                              )
+
+            centered = (abs(state.rabox_error) <= centering_deadband
+                        and abs(state.tbbox_error) <= centering_deadband
+                        )
+
+            if active_axis == "RA":
+                error_2_target = state.rabox_error
+                direction = state.rabox_direction
+            else:
+                error_2_target = state.tbbox_error
+                direction = state.tbbox_direction
 
             if state.reached:
                 if stable_since is None:
@@ -287,82 +281,72 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
                 stable_since = None
                 stable_elapsed = 0.0
 
-            log(
-                f"t={elapsed:6.1f}s "
-                f"err_ra={state.rabox_error:6.3f} "
-                f"err_dec={state.tbbox_error:6.3f} "
+            log(f"t={elapsed:6.1f}s "
+                f"err_ra={state.rabox_error:+7.3f} "
+                f"err_dec={state.tbbox_error:+7.3f} "
                 f"dist={state.distance_norm:6.2f} "
                 f"phase={active_axis} "
-                f"dir={state.direction or '-'} "
+                f"dir={direction or '-'} "
                 f"reached={int(state.reached)} "
-                f"centered={int(state.centered)} "
+                f"centered={int(centered)} "
                 f"stable={stable_elapsed:.1f}"
-            )
+                )
 
-            if state.reached and stable_elapsed >= control_cfg.getfloat("settle_required"):
+            settle_required = control_cfg.getfloat("settle_required")
+            if state.reached and stable_elapsed >= settle_required:
                 if telescope is not None:
                     _stop_all(telescope)
                 log(f"MOVE OK: {target_name.upper()} stable")
                 return 0
 
-            if state.centered:
+            if centered:
                 if telescope is not None:
                     _stop_all(telescope)
-                _sleep_interruptible(control_cfg.getfloat("loop_sleep"), stop_event)
+                _sleep_interruptible(control_cfg.getfloat("loop_sleep"),
+                                     stop_event
+                                     )
                 continue
 
-            error_2_target = (
-                state.rabox_error
-                if active_axis == "RA"
-                else state.tbbox_error
-            )
-
-            if error_2_target <= centering_deadband:
+            if abs(error_2_target) <= centering_deadband:
                 if telescope is not None:
                     _stop_all(telescope)
-                _sleep_interruptible(control_cfg.getfloat("loop_sleep"), stop_event)
+                _sleep_interruptible(control_cfg.getfloat("loop_sleep"),
+                                     stop_event
+                                     )
                 continue
 
-            if state.direction is None:
-                raise RuntimeError(
-                    f"No useful {active_axis} direction from movement vectors"
-                )
+            if direction is None:
+                message = (f"No useful {active_axis} direction "
+                           "from movement vectors")
+                raise RuntimeError(message)
 
-            if error_2_target <= centering_threshold:
-                rate, _ = _fine_rate_and_pulse(state.direction, cfg)
+            if abs(error_2_target) <= centering_threshold:
+                rate, _ = _fine_rate_and_pulse(direction, cfg)
                 pulse = centering_pulse
                 pulse_mode = "centering"
             else:
-                rate, pulse = _rate_and_pulse(
-                    error_2_target,
-                    state.direction,
-                    cfg,
-                )
+                rate, pulse = _rate_and_pulse(error_2_target, direction, cfg)
                 pulse_mode = "normal"
 
-            axis, sign = direction_map[state.direction]
+            axis, sign = direction_map[direction]
             signed_rate = sign * rate
 
-            log(
-                f"cmd={state.direction} mode={pulse_mode} "
+            log(f"cmd={direction} mode={pulse_mode} "
                 f"axis={_axis_label(axis)} "
                 f"rate={signed_rate:+.3f} pulse={pulse:.3f}"
-            )
+                )
 
             if dry_run:
-                _sleep_interruptible(control_cfg.getfloat("loop_sleep"), stop_event)
+                _sleep_interruptible(control_cfg.getfloat("loop_sleep"),
+                                     stop_event
+                                     )
                 continue
 
             _move_pulse(telescope, axis, signed_rate, pulse, stop_event)
-            _sleep_interruptible(
-                control_cfg.getfloat("post_pulse_sleep"),
-                stop_event,
-            )
-            _wait_new_filtered_reading(
-                sensor,
-                filter_samples,
-                stop_event,
-            )
+            _sleep_interruptible(control_cfg.getfloat("post_pulse_sleep"),
+                                 stop_event
+                                 )
+            _wait_new_filtered_reading(sensor, filter_samples, stop_event)
 
     finally:
         if telescope is not None:
@@ -371,13 +355,11 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Move the mount to PARK or MARKS using two inclinometers."
-    )
+    description = "Move the mount to PARK or MARKS using two inclinometers."
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--target", choices=TARGETS, required=True)
-    parser.add_argument("--config",
-                        default=os.path.join(_base_dir(), "automove_config.ini"),
-                        )
+    default_config = os.path.join(_base_dir(), "automove_config.ini")
+    parser.add_argument("--config", default=default_config)
     parser.add_argument("--positions", default=None)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
