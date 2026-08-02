@@ -18,6 +18,10 @@ class StopRequested(Exception):
     pass
 
 
+class AcceptRARequested(Exception):
+    pass
+
+
 def _base_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
@@ -76,22 +80,25 @@ def _stop_all(telescope):
     telescope.MoveAxis(AXIS_DEC, 0.0)
 
 
-def _sleep_interruptible(seconds, stop_event):
+def _sleep_interruptible(seconds, stop_event, accept_ra_event=None):
     end_time = time.monotonic() + seconds
     while time.monotonic() < end_time:
         if stop_event is not None and stop_event.is_set():
             raise StopRequested()
+        if accept_ra_event is not None and accept_ra_event.is_set():
+            raise AcceptRARequested()
         time.sleep(0.05)
 
 
-def _move_pulse(telescope, axis, rate, pulse_s, stop_event):
+def _move_pulse(telescope, axis, rate, pulse_s, stop_event,
+                accept_ra_event=None):
     _stop_all(telescope)
     if stop_event is not None and stop_event.is_set():
         raise StopRequested()
 
     telescope.MoveAxis(axis, rate)
     try:
-        _sleep_interruptible(pulse_s, stop_event)
+        _sleep_interruptible(pulse_s, stop_event, accept_ra_event)
     finally:
         telescope.MoveAxis(axis, 0.0)
 
@@ -189,7 +196,7 @@ def _centering_parameters(cfg, target_name):
 
 
 def run_move(target_name, config_path, positions_path=None, dry_run=False,
-             stop_event=None, log=print):
+             stop_event=None, accept_ra_event=None, log=print):
     target_name = target_name.lower()
     if target_name not in TARGETS:
         raise ValueError(f"Bad target: {target_name}")
@@ -218,6 +225,7 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
     telescope = None
     stable_since = None
     active_axis = "RA"
+    ra_accepted = False
     start_time = time.monotonic()
 
     log(f"Move to {target_name.upper()}")
@@ -254,17 +262,32 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
 
             state = compute_nav_state(tbbox, rabox, target)
 
-            if (active_axis == "RA"
-                    and abs(state.rabox_error) <= centering_deadband):
+            if (target_name == "marks" and not ra_accepted
+                    and accept_ra_event is not None
+                    and accept_ra_event.is_set()):
+                accept_ra_event.clear()
+                ra_accepted = True
+                active_axis = "DEC"
+                stable_since = None
+                if telescope is not None:
+                    _stop_all(telescope)
+                log(f"RA manually accepted: "
+                    f"err_ra={state.rabox_error:+.3f}")
+
+            if ra_accepted:
+                active_axis = "DEC"
+            elif (active_axis == "RA"
+                  and abs(state.rabox_error) <= centering_deadband):
                 active_axis = "DEC"
             elif (active_axis == "DEC"
                   and abs(state.tbbox_error) <= centering_deadband):
                 if abs(state.rabox_error) > centering_deadband:
                     active_axis = "RA"
 
-            centered = (abs(state.rabox_error) <= centering_deadband
-                        and abs(state.tbbox_error) <= centering_deadband
-                        )
+            ra_centered = (ra_accepted
+                           or abs(state.rabox_error) <= centering_deadband)
+            centered = (ra_centered
+                        and abs(state.tbbox_error) <= centering_deadband)
 
             if active_axis == "RA":
                 error_2_target = state.rabox_error
@@ -273,7 +296,13 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
                 error_2_target = state.tbbox_error
                 direction = state.tbbox_direction
 
-            if state.reached:
+            move_reached = (abs(state.tbbox_error) <= target.tolerance
+                            and (ra_accepted
+                                 or abs(state.rabox_error) <= target.tolerance))
+            distance_norm = (abs(state.tbbox_error) / target.tolerance
+                             if ra_accepted else state.distance_norm)
+
+            if move_reached:
                 if stable_since is None:
                     stable_since = time.monotonic()
                 stable_elapsed = time.monotonic() - stable_since
@@ -284,19 +313,21 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
             log(f"t={elapsed:6.1f}s "
                 f"err_ra={state.rabox_error:+7.3f} "
                 f"err_dec={state.tbbox_error:+7.3f} "
-                f"dist={state.distance_norm:6.2f} "
+                f"dist={distance_norm:6.2f} "
                 f"phase={active_axis} "
                 f"dir={direction or '-'} "
-                f"reached={int(state.reached)} "
+                f"reached={int(move_reached)} "
                 f"centered={int(centered)} "
+                f"ra_accepted={int(ra_accepted)} "
                 f"stable={stable_elapsed:.1f}"
                 )
 
             settle_required = control_cfg.getfloat("settle_required")
-            if state.reached and stable_elapsed >= settle_required:
+            if move_reached and stable_elapsed >= settle_required:
                 if telescope is not None:
                     _stop_all(telescope)
-                log(f"MOVE OK: {target_name.upper()} stable")
+                suffix = "; RA manually accepted" if ra_accepted else ""
+                log(f"MOVE OK: {target_name.upper()} stable{suffix}")
                 return 0
 
             if centered:
@@ -342,7 +373,22 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
                                      )
                 continue
 
-            _move_pulse(telescope, axis, signed_rate, pulse, stop_event)
+            pulse_accept_event = (accept_ra_event
+                                  if target_name == "marks"
+                                  and active_axis == "RA"
+                                  and not ra_accepted else None)
+            try:
+                _move_pulse(telescope, axis, signed_rate, pulse, stop_event,
+                            pulse_accept_event)
+            except AcceptRARequested:
+                accept_ra_event.clear()
+                ra_accepted = True
+                active_axis = "DEC"
+                stable_since = None
+                log(f"RA manually accepted: "
+                    f"err_ra={state.rabox_error:+.3f}")
+                continue
+
             _sleep_interruptible(control_cfg.getfloat("post_pulse_sleep"),
                                  stop_event
                                  )

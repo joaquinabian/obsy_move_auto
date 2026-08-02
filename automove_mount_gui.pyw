@@ -20,6 +20,8 @@ class AutoMoveGui(tk.Tk):
 
         self.worker = None
         self.stop_event = None
+        self.accept_ra_event = None
+        self.current_target = None
         self.log_queue = queue.Queue()
         self.closing = False
 
@@ -53,6 +55,12 @@ class AutoMoveGui(tk.Tk):
         ttk.Checkbutton(top, text="Dry run", variable=self.dry_run_var
                         ).grid(row=0, column=3, sticky="w", **pad)
 
+        self.btn_accept_ra = ttk.Button(
+            top, text="Accept RA / Continue DEC", width=38,
+            command=self._accept_ra, state="disabled"
+        )
+        self.btn_accept_ra.grid(row=1, column=0, columnspan=2, **pad)
+
         self.status_var = tk.StringVar(value="Idle")
         ttk.Label(self, textvariable=self.status_var).pack(
             fill="x", padx=16, pady=(0, 4)
@@ -66,8 +74,11 @@ class AutoMoveGui(tk.Tk):
     def _set_running(self, running):
         state_run = "disabled" if running else "normal"
         state_stop = "normal" if running else "disabled"
+        state_accept_ra = ("normal" if running
+                           and self.current_target == "marks" else "disabled")
         self.btn_marks.configure(state=state_run)
         self.btn_park.configure(state=state_run)
+        self.btn_accept_ra.configure(state=state_accept_ra)
         self.btn_stop.configure(state=state_stop)
 
     def _log(self, text):
@@ -88,24 +99,28 @@ class AutoMoveGui(tk.Tk):
             return
 
         self.stop_event = threading.Event()
+        self.accept_ra_event = threading.Event()
+        self.current_target = target
         self._set_running(True)
         self.status_var.set(f"Moving to {target.upper()}...")
         self.log_text.delete("1.0", "end")
 
         self.worker = threading.Thread(
             target=self._worker,
-            args=(target, self.stop_event, self.dry_run_var.get()),
+            args=(target, self.stop_event, self.accept_ra_event,
+                  self.dry_run_var.get()),
         )
         self.worker.start()
 
     def _show_error(self, message):
         messagebox.showerror("AutoMove", message)
 
-    def _worker(self, target, stop_event, dry_run):
+    def _worker(self, target, stop_event, accept_ra_event, dry_run):
         pythoncom.CoInitialize()
         try:
             run_move(target, CONFIG_PATH, dry_run=dry_run,
-                     stop_event=stop_event, log=self._log
+                     stop_event=stop_event,
+                     accept_ra_event=accept_ra_event, log=self._log
                      )
         except StopRequested:
             self._log("STOP requested")
@@ -118,8 +133,17 @@ class AutoMoveGui(tk.Tk):
         else:
             self.after(0, self.status_var.set, "Done")
         finally:
+            self.current_target = None
             self.after(0, self._set_running, False)
             pythoncom.CoUninitialize()
+
+    def _accept_ra(self):
+        if (self.current_target == "marks"
+                and self.accept_ra_event is not None):
+            self.accept_ra_event.set()
+            self.btn_accept_ra.configure(state="disabled")
+            self.status_var.set("Accepting RA; continuing with DEC...")
+            self._log("Accept RA requested")
 
     def _stop(self):
         if self.stop_event is not None:
@@ -141,6 +165,7 @@ class AutoMoveGui(tk.Tk):
 
         self.btn_marks.configure(state="disabled")
         self.btn_park.configure(state="disabled")
+        self.btn_accept_ra.configure(state="disabled")
         self.btn_stop.configure(state="disabled")
 
         self._log("Window close requested")
