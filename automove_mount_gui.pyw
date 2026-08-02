@@ -1,22 +1,21 @@
 import os
 import queue
 import threading
+
 import pythoncom
-import tkinter as tk
-from tkinter import messagebox, scrolledtext, ttk
+import wx
+
 from automove_mount import StopRequested, run_move
+from automove_mount_gui_class import AutoMoveMountFrame
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "automove_config.ini")
 
 
-class AutoMoveGui(tk.Tk):
+class AutoMoveGui(AutoMoveMountFrame):
     def __init__(self):
         super().__init__()
-        self.title("Obsy AutoMove")
-        self.geometry("760x520")
-        self.minsize(680, 420)
 
         self.worker = None
         self.stop_event = None
@@ -25,74 +24,47 @@ class AutoMoveGui(tk.Tk):
         self.log_queue = queue.Queue()
         self.closing = False
 
-        self._build()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.after(100, self._poll_log)
+        self.btn_marks.Bind(wx.EVT_BUTTON, self._on_marks)
+        self.btn_park.Bind(wx.EVT_BUTTON, self._on_park)
+        self.btn_stop.Bind(wx.EVT_BUTTON, self._on_stop)
+        self.btn_accept_ra.Bind(wx.EVT_BUTTON, self._on_accept_ra)
+        self.Bind(wx.EVT_CLOSE, self._on_close)
 
-    def _build(self):
-        pad = {"padx": 8, "pady": 6}
-
-        top = ttk.Frame(self)
-        top.pack(fill="x", padx=10, pady=8)
-
-        self.btn_marks = ttk.Button(top, text="Move to MARKS", width=18,
-                                    command=lambda: self._start("marks")
-                                    )
-        self.btn_marks.grid(row=0, column=0, **pad)
-
-        self.btn_park = ttk.Button(
-            top, text="Move to PARK", width=18,
-            command=lambda: self._start("park")
-        )
-        self.btn_park.grid(row=0, column=1, **pad)
-
-        self.btn_stop = ttk.Button(top, text="STOP", width=18,
-                                   command=self._stop, state="disabled"
-                                   )
-        self.btn_stop.grid(row=0, column=2, **pad)
-
-        self.dry_run_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(top, text="Dry run", variable=self.dry_run_var
-                        ).grid(row=0, column=3, sticky="w", **pad)
-
-        self.btn_accept_ra = ttk.Button(
-            top, text="Accept RA / Continue DEC", width=38,
-            command=self._accept_ra, state="disabled"
-        )
-        self.btn_accept_ra.grid(row=1, column=0, columnspan=2, **pad)
-
-        self.status_var = tk.StringVar(value="Idle")
-        ttk.Label(self, textvariable=self.status_var).pack(
-            fill="x", padx=16, pady=(0, 4)
-        )
-
-        self.log_text = scrolledtext.ScrolledText(
-            self, height=22, wrap="none", font=("Consolas", 9)
-        )
-        self.log_text.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        self.log_timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, self._on_log_timer, self.log_timer)
+        self.log_timer.Start(100)
 
     def _set_running(self, running):
-        state_run = "disabled" if running else "normal"
-        state_stop = "normal" if running else "disabled"
-        state_accept_ra = ("normal" if running
-                           and self.current_target == "marks" else "disabled")
-        self.btn_marks.configure(state=state_run)
-        self.btn_park.configure(state=state_run)
-        self.btn_accept_ra.configure(state=state_accept_ra)
-        self.btn_stop.configure(state=state_stop)
+        self.btn_marks.Enable(not running)
+        self.btn_park.Enable(not running)
+        self.btn_stop.Enable(running)
+        self.btn_accept_ra.Enable(running and self.current_target == "marks")
 
     def _log(self, text):
         self.log_queue.put(str(text))
 
-    def _poll_log(self):
+    def _on_log_timer(self, event):
+        lines = []
         try:
             while True:
-                line = self.log_queue.get_nowait()
-                self.log_text.insert("end", line + "\n")
-                self.log_text.see("end")
+                lines.append(self.log_queue.get_nowait())
         except queue.Empty:
             pass
-        self.after(100, self._poll_log)
+
+        if lines:
+            self.log_text.AppendText("\n".join(lines) + "\n")
+            self.log_text.ShowPosition(self.log_text.GetLastPosition())
+
+        if (self.closing and self.worker is not None
+                and not self.worker.is_alive()):
+            self.log_timer.Stop()
+            self.Destroy()
+
+    def _on_marks(self, event):
+        self._start("marks")
+
+    def _on_park(self, event):
+        self._start("park")
 
     def _start(self, target):
         if self.worker is not None and self.worker.is_alive():
@@ -102,82 +74,91 @@ class AutoMoveGui(tk.Tk):
         self.accept_ra_event = threading.Event()
         self.current_target = target
         self._set_running(True)
-        self.status_var.set(f"Moving to {target.upper()}...")
-        self.log_text.delete("1.0", "end")
+        self.status_label.SetLabel(f"Moving to {target.upper()}...")
+        self.log_text.Clear()
 
         self.worker = threading.Thread(
             target=self._worker,
             args=(target, self.stop_event, self.accept_ra_event,
-                  self.dry_run_var.get()),
+                  self.dry_run_check.GetValue())
         )
         self.worker.start()
 
-    def _show_error(self, message):
-        messagebox.showerror("AutoMove", message)
-
     def _worker(self, target, stop_event, accept_ra_event, dry_run):
         pythoncom.CoInitialize()
+        status = "Done"
+        error_message = None
+
         try:
             run_move(target, CONFIG_PATH, dry_run=dry_run,
-                     stop_event=stop_event,
-                     accept_ra_event=accept_ra_event, log=self._log
-                     )
+                     stop_event=stop_event, accept_ra_event=accept_ra_event,
+                     log=self._log)
         except StopRequested:
             self._log("STOP requested")
-            self.after(0, self.status_var.set, "Stopped")
+            status = "Stopped"
         except Exception as exc:
             error_message = str(exc)
             self._log(f"FAIL: {error_message}")
-            self.after(0, self.status_var.set, "Failed")
-            self.after(0, self._show_error, error_message)
-        else:
-            self.after(0, self.status_var.set, "Done")
+            status = "Failed"
         finally:
-            self.current_target = None
-            self.after(0, self._set_running, False)
             pythoncom.CoUninitialize()
+            wx.CallAfter(self._worker_finished, status, error_message)
 
-    def _accept_ra(self):
+    def _worker_finished(self, status, error_message):
+        self.current_target = None
+        self.status_label.SetLabel(status)
+        self._set_running(False)
+
+        if error_message is not None and not self.closing:
+            wx.MessageBox(error_message, "AutoMove", wx.OK | wx.ICON_ERROR,
+                          parent=self)
+
+    def _on_accept_ra(self, event):
         if (self.current_target == "marks"
                 and self.accept_ra_event is not None):
             self.accept_ra_event.set()
-            self.btn_accept_ra.configure(state="disabled")
-            self.status_var.set("Accepting RA; continuing with DEC...")
+            self.btn_accept_ra.Disable()
+            self.status_label.SetLabel("Accepting RA; continuing with DEC...")
             self._log("Accept RA requested")
 
-    def _stop(self):
+    def _on_stop(self, event):
         if self.stop_event is not None:
             self.stop_event.set()
-        self.status_var.set("Stopping...")
+        self.status_label.SetLabel("Stopping...")
         self._log("STOP requested")
 
-    def _on_close(self):
+    def _on_close(self, event):
         if self.closing:
+            if event.CanVeto():
+                event.Veto()
             return
 
         if self.worker is None or not self.worker.is_alive():
-            super().destroy()
+            self.log_timer.Stop()
+            self.Destroy()
             return
 
         self.closing = True
         self.stop_event.set()
-        self.status_var.set("Stopping...")
-
-        self.btn_marks.configure(state="disabled")
-        self.btn_park.configure(state="disabled")
-        self.btn_accept_ra.configure(state="disabled")
-        self.btn_stop.configure(state="disabled")
-
+        self.status_label.SetLabel("Stopping...")
+        self.btn_marks.Disable()
+        self.btn_park.Disable()
+        self.btn_accept_ra.Disable()
+        self.btn_stop.Disable()
         self._log("Window close requested")
-        self.after(100, self._close_when_stopped)
 
-    def _close_when_stopped(self):
-        if self.worker is not None and self.worker.is_alive():
-            self.after(100, self._close_when_stopped)
-            return
+        if event.CanVeto():
+            event.Veto()
 
-        super().destroy()
+
+class AutoMoveApp(wx.App):
+    def OnInit(self):
+        frame = AutoMoveGui()
+        frame.Show()
+        self.SetTopWindow(frame)
+        return True
 
 
 if __name__ == "__main__":
-    AutoMoveGui().mainloop()
+    app = AutoMoveApp(False)
+    app.MainLoop()
