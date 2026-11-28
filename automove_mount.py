@@ -262,7 +262,7 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
 
             state = compute_nav_state(tbbox, rabox, target)
 
-            if (target_name == "marks" and not ra_accepted
+            if (not ra_accepted
                     and accept_ra_event is not None
                     and accept_ra_event.is_set()):
                 accept_ra_event.clear()
@@ -374,8 +374,7 @@ def run_move(target_name, config_path, positions_path=None, dry_run=False,
                 continue
 
             pulse_accept_event = (accept_ra_event
-                                  if target_name == "marks"
-                                  and active_axis == "RA"
+                                  if active_axis == "RA"
                                   and not ra_accepted else None)
             try:
                 _move_pulse(telescope, axis, signed_rate, pulse, stop_event,

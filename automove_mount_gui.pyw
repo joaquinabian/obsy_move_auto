@@ -38,7 +38,7 @@ class AutoMoveGui(AutoMoveMountFrame):
         self.btn_marks.Enable(not running)
         self.btn_park.Enable(not running)
         self.btn_stop.Enable(running)
-        self.btn_accept_ra.Enable(running and self.current_target == "marks")
+        self.btn_accept_ra.Enable(running)
 
     def _log(self, text):
         self.log_queue.put(str(text))
@@ -114,8 +114,7 @@ class AutoMoveGui(AutoMoveMountFrame):
                           parent=self)
 
     def _on_accept_ra(self, event):
-        if (self.current_target == "marks"
-                and self.accept_ra_event is not None):
+        if self.current_target is not None and self.accept_ra_event is not None:
             self.accept_ra_event.set()
             self.btn_accept_ra.Disable()
             self.status_label.SetLabel("Accepting RA; continuing with DEC...")
