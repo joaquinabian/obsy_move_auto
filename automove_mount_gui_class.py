@@ -21,6 +21,7 @@ class AutoMoveMountFrame(wx.Frame):
             panel, label="Accept RA / Continue DEC", size=(308, -1)
         )
         self.btn_accept_ra.Disable()
+        self.btn_reset_esp32 = wx.Button(panel, label="Reset ESP32", size=(150, -1))
 
         controls_sizer.Add(self.btn_marks, pos=(0, 0), flag=wx.EXPAND)
         controls_sizer.Add(self.btn_park, pos=(0, 1), flag=wx.EXPAND)
@@ -29,6 +30,7 @@ class AutoMoveMountFrame(wx.Frame):
                            flag=wx.ALIGN_CENTER_VERTICAL | wx.LEFT, border=4)
         controls_sizer.Add(self.btn_accept_ra, pos=(1, 0), span=(1, 2),
                            flag=wx.EXPAND)
+        controls_sizer.Add(self.btn_reset_esp32, pos=(1, 2), flag=wx.EXPAND)
 
         self.status_label = wx.StaticText(panel, label="Idle")
 
